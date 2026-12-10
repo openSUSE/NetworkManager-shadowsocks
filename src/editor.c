@@ -623,7 +623,7 @@ static NMVpnEditor *new_editor(NMConnection *conn, GError **error) {
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->bypass), _("Comma-separated CIDRs (optional)"));
     gtk_widget_set_tooltip_text(
         self->dns,
-        _("Comma-separated DNS IPs matching the enabled address families; DNS always uses the proxy."));
+        _("Comma-separated DNS IPs matching the enabled address families; DNS follows the selected proxy mode and bypass rules."));
     row(grid, 0, _("Proxy mode"), self->mode);
     row(grid, 1, _("Address families"), self->ip);
     row(grid, 2, "DNS", self->dns);

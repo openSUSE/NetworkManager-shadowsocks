@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
                              "\"method\":\"aes-256-gcm\",\"password\":\"test\"}}",
                              &error);
         g_assert_no_error(error);
-        g_autofree char *config = ss_backend_json(profile);
+        g_autofree char *config = ss_backend_json(profile, NULL);
         g_assert_true(g_file_set_contents(path, config, -1, &error));
         g_assert_no_error(error);
         g_autoptr(GSubprocess) backend = ss_backend_spawn(SS_LOCAL, path, &error);

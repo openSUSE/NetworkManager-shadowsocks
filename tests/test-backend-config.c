@@ -21,7 +21,7 @@
 #include "ss.h"
 
 int main(int argc, char **argv) {
-    if (argc != 2)
+    if (argc != 2 && argc != 3)
         return 2;
 
     g_autoptr(GError) error = NULL;
@@ -32,7 +32,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    g_autofree char *config = ss_backend_json(profile);
+    if (argc == 3) {
+        g_autofree char *acl = ss_backend_acl(profile);
+        if (!acl || !g_file_set_contents(argv[2], acl, -1, &error))
+            return 1;
+    }
+    g_autofree char *config = ss_backend_json(profile, argc == 3 ? argv[2] : NULL);
     g_print("%s\n", config);
     return 0;
 }

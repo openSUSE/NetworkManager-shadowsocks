@@ -17,19 +17,37 @@ def ip(*args):
     subprocess.run(["ip", *args], check=True)
 
 
-def echo(kind, port):
+def echo(kind, port, count=1, ready=None, host="0.0.0.0"):
     with socket.socket(socket.AF_INET, kind) as listener:
         listener.settimeout(15)
-        listener.bind(("0.0.0.0", port))
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((host, port))
         if kind == socket.SOCK_STREAM:
             listener.listen()
-            conn, _ = listener.accept()
-            with conn:
-                conn.settimeout(10)
-                conn.sendall(conn.recv(1024))
+            if ready: ready.set()
+            for _ in range(count):
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(10)
+                    conn.sendall(conn.recv(1024))
         else:
-            data, peer = listener.recvfrom(1024)
-            listener.sendto(data, peer)
+            if ready: ready.set()
+            for _ in range(count):
+                data, peer = listener.recvfrom(1024)
+                listener.sendto(data, peer)
+
+
+def start_echoes(ports, count=1, host="0.0.0.0"):
+    threads = []
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        for port in ports:
+            ready = threading.Event()
+            thread = threading.Thread(target=echo, args=(kind, port, count, ready, host), daemon=True)
+            thread.start()
+            if not ready.wait(timeout=5):
+                raise RuntimeError("Mock DNS listener did not start")
+            threads.append(thread)
+    return threads
 
 
 def server(directory):
@@ -51,13 +69,18 @@ def server(directory):
     path.write_text(json.dumps(config))
     child = subprocess.Popen(["ssserver", "-c", str(path)], stdout=sys.stderr)
     try:
-        threads = [threading.Thread(target=echo, args=(kind, port), daemon=True)
-                   for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
-                   for port in (53, 15353)]
-        for thread in threads:
-            thread.start()
+        threads = start_echoes((53, 15353))
         print("listening", flush=True)
-        sys.stdin.readline()
+        command = sys.stdin.readline().strip()
+        if command == "local-dns":
+            for thread in threads:
+                thread.join(timeout=5)
+            child.terminate()
+            child.wait(timeout=5)
+            ip("addr", "add", "192.168.1.1/32", "dev", "lo")
+            threads = start_echoes((53,), 2, "192.168.1.1")
+            print("local-dns-ready", flush=True)
+            sys.stdin.readline()
     finally:
         child.terminate()
         child.wait(timeout=5)
@@ -89,7 +112,7 @@ def main():
             peer.stdin.flush()
             assert peer.stdout.readline().strip() == "listening"
             profile = {"name": "test", "mode": "lan", "ip_mode": "ipv4",
-                       "dns": ["1.1.1.1"], "china": [], "bypass": []}
+                       "dns": ["192.168.1.1", "1.1.1.1"], "china": [], "bypass": []}
             for protocol in ("tcp", "udp"):
                 profile[protocol] = {"server": "10.77.0.2", "server_port": 18388,
                                      "method": "aes-256-gcm", "password": "test-only-secret"}
@@ -100,7 +123,9 @@ def main():
             path.write_text(json.dumps(profile))
             cli = str(pathlib.Path(sys.argv[1]).resolve())
             backend_path = pathlib.Path(directory) / "backend.json"
-            backend_path.write_bytes(subprocess.check_output([str(pathlib.Path(sys.argv[2]).resolve()), str(path)]))
+            acl_path = pathlib.Path(directory) / "bypass.acl"
+            backend_path.write_bytes(subprocess.check_output(
+                [str(pathlib.Path(sys.argv[2]).resolve()), str(path), str(acl_path)]))
             backend = subprocess.Popen(["sslocal", "-c", str(backend_path)])
             deadline = time.monotonic() + 5
             while "nmss-tun" not in [name for _, name in socket.if_nameindex()]:
@@ -128,6 +153,21 @@ def main():
                         client.sendall(b"tun-forwarding-test")
                         assert client.recv(1024) == b"tun-forwarding-test"
                     print("PASS TUN", "TCP" if kind == socket.SOCK_STREAM else "UDP", port)
+            # Disable the proxy server and expose a router DNS on the LAN.
+            peer.stdin.write("local-dns\n")
+            peer.stdin.flush()
+            assert peer.stdout.readline().strip() == "local-dns-ready"
+            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                for bound in (False, True):
+                    with socket.socket(socket.AF_INET, kind) as client:
+                        client.settimeout(5)
+                        if bound:
+                            client.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"nmss-tun\0")
+                        client.connect(("192.168.1.1", 53))
+                        client.sendall(b"private-dns-test")
+                        assert client.recv(1024) == b"private-dns-test"
+                    print("PASS mode-based LAN DNS", "TCP" if kind == socket.SOCK_STREAM else "UDP", "bound" if bound else "unbound")
+
         finally:
             if os.environ.get("SS_TEST_RPFILTER"):
                 subprocess.run(["/usr/sbin/nft", "list", "table", "inet", "nmss_test"], check=False)

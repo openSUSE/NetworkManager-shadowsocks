@@ -44,7 +44,7 @@ static gboolean contains(GPtrArray *plan, const char *part) {
 
 static void independent(void) {
     g_autoptr(SsProfile) p = profile();
-    g_autofree char *text = ss_backend_json(p);
+    g_autofree char *text = ss_backend_json(p, NULL);
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser, text, -1, NULL));
     JsonObject *root = json_node_get_object(json_parser_get_root(parser));
@@ -126,7 +126,7 @@ static void plugins(void) {
     g_autofree char *serialized = ss_profile_json(p, TRUE);
     g_autoptr(SsProfile) copy = ss_profile_parse(serialized, NULL);
     g_assert_nonnull(copy);
-    g_autofree char *backend = ss_backend_json(copy);
+    g_autofree char *backend = ss_backend_json(copy, NULL);
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser, backend, -1, NULL));
     JsonArray *servers =
@@ -247,7 +247,7 @@ static void routes(void) {
     g_assert_true(contains(plan, "fwmark 0x5353/0xffffffff lookup main"));
     g_assert_true(contains(plan, "fwmark 0x5353/0xffffffff unreachable"));
     g_assert_true(contains(plan, "table 51820 throw 10.0.0.0/8"));
-    g_assert_true(contains(plan, "table 51821 1.1.1.1/32 dev nmss-tun"));
+    g_assert_false(contains(plan, "1.1.1.1/32 dev nmss-tun"));
     gboolean seen_rule = FALSE;
     for (guint i = 0; i < plan->len; i++) {
         const char *cmd = g_ptr_array_index(plan, i);
@@ -277,7 +277,7 @@ static void modes(void) {
     g_assert_false(contains(single, "-6 route add table 51821 default dev"));
 }
 
-static void dns_override(void) {
+static void dns_custom_bypass(void) {
     g_autoptr(SsProfile) p = profile();
     JsonArray *dns = json_array_new();
     json_array_add_string_element(dns, "10.1.2.3");
@@ -286,12 +286,49 @@ static void dns_override(void) {
     json_array_add_string_element(json_object_get_array_member(p->obj, "bypass"), "10.1.2.3/32");
     g_assert_true(ss_profile_validate(p, NULL));
     g_autoptr(GPtrArray) plan = ss_route_plan(p);
-    g_assert_false(contains(plan, "throw 10.1.2.3/32"));
+    g_assert_true(contains(plan, "throw 10.1.2.3/32"));
     guint count = 0;
     for (guint i = 0; i < plan->len; i++)
         if (strstr(g_ptr_array_index(plan, i), "10.1.2.3/32 dev"))
             count++;
-    g_assert_cmpuint(count, ==, 2);
+    g_assert_cmpuint(count, ==, 0);
+}
+
+static void dns_mode_rules(void) {
+    g_autoptr(SsProfile) p = profile();
+    JsonArray *dns = json_array_new();
+    json_array_add_string_element(dns, "192.168.1.1");
+    json_array_add_string_element(dns, "1.1.1.1");
+    json_object_set_array_member(p->obj, "dns", dns);
+    const char *modes[] = {"global", "lan", "china", NULL};
+    JsonArray *regional = json_object_get_array_member(p->obj, "china");
+    json_array_add_string_element(regional, "1.1.1.0/24");
+    json_array_add_string_element(regional, "2400:3200::/32");
+    for (guint i = 0; modes[i]; i++) {
+        json_object_set_string_member(p->obj, "mode", modes[i]);
+        g_assert_true(ss_profile_validate(p, NULL));
+        g_autofree char *acl = ss_backend_acl(p);
+        g_autoptr(GPtrArray) plan = ss_route_plan(p);
+        g_assert_cmpint(strstr(acl, "192.168.0.0/16\n") != NULL, ==, i != 0);
+        g_assert_cmpint(contains(plan, "throw 192.168.0.0/16"), ==, i != 0);
+        g_assert_cmpint(strstr(acl, "1.1.1.0/24\n") != NULL, ==, i == 2);
+        g_assert_cmpint(contains(plan, "throw 1.1.1.0/24"), ==, i == 2);
+        g_assert_null(strstr(acl, "192.168.1.1/32"));
+        g_assert_false(contains(plan, "192.168.1.1/32 dev"));
+    }
+    json_object_set_string_member(p->obj, "mode", "global");
+    JsonArray *custom = json_object_get_array_member(p->obj, "bypass");
+    json_array_add_string_element(custom, "192.168.1.1/32");
+    json_array_add_string_element(custom, "1.1.1.1/32");
+    json_array_add_string_element(custom, "fd12::53/128");
+    g_autofree char *acl = ss_backend_acl(p);
+    g_assert_nonnull(strstr(acl, "192.168.1.1/32\n"));
+    g_assert_nonnull(strstr(acl, "1.1.1.1/32\n"));
+    g_assert_nonnull(strstr(acl, "fd12::53/128\n"));
+    g_autoptr(GPtrArray) plan = ss_route_plan(p);
+    g_assert_true(contains(plan, "throw 1.1.1.1/32"));
+    g_autofree char *backend = ss_backend_json(p, "/run/test/bypass.acl");
+    g_assert_nonnull(strstr(backend, "bypass.acl"));
 }
 
 static void published_dns(void) {
@@ -400,6 +437,7 @@ static void bad_json(void) {
 
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/dns/mode-rules", dns_mode_rules);
     g_test_add_func("/dns/networkmanager-config", published_dns);
     g_test_add_func("/profile/plugins", plugins);
     g_test_add_func("/profile/independent", independent);
@@ -410,7 +448,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/profile/regional-validation", regional_validation);
     g_test_add_func("/routes/protocol-and-order", routes);
     g_test_add_func("/routes/modes", modes);
-    g_test_add_func("/routes/dns-override", dns_override);
+    g_test_add_func("/routes/dns-custom-bypass", dns_custom_bypass);
     g_test_add_func("/files/export", file_io);
     g_test_add_func("/files/import", import_nodes);
     g_test_add_func("/profile/bad-json", bad_json);

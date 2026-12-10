@@ -258,8 +258,7 @@ gboolean ss_profile_validate(SsProfile *p, GError **error) {
         g_autoptr(GInetAddress) ip = g_inet_address_new_from_string(json_node_get_string(n));
         if (!ip || g_inet_address_get_is_loopback(ip) || g_inet_address_get_is_any(ip) ||
             g_inet_address_get_is_multicast(ip) || g_inet_address_get_is_link_local(ip))
-            return fail(
-                error, _("DNS must be a unicast IP reachable through the proxy, not a local stub"));
+            return fail(error, _("DNS must be a unicast IP address, not a local stub"));
         g_autoptr(GInetAddressMask) reserved = g_inet_address_mask_new_from_string(
             g_inet_address_get_family(ip) == G_SOCKET_FAMILY_IPV4 ? "198.18.0.0/29"
                                                                   : "fd53:5353::/125",
@@ -524,7 +523,7 @@ SsProfile *ss_profile_from_connection(NMConnection *conn, gboolean require, GErr
     return p;
 }
 
-char *ss_backend_json(SsProfile *p) {
+char *ss_backend_json(SsProfile *p, const char *bypass_acl) {
     JsonObject *o = json_object_new();
     JsonArray *servers = json_array_new();
     for (guint i = 0; i < 2; i++) {
@@ -533,6 +532,8 @@ char *ss_backend_json(SsProfile *p) {
         json_array_add_object_element(servers, node);
     }
     json_object_set_array_member(o, "servers", servers);
+    if (bypass_acl)
+        json_object_set_string_member(o, "acl", bypass_acl);
     json_object_set_string_member(o, "mode", "tcp_and_udp");
     json_object_set_int_member(o, "outbound_fwmark", 0x5353);
     JsonArray *locals = json_array_new();

@@ -30,6 +30,8 @@
 #include <signal.h>
 
 static GSocket *udp_echo_socket, *tcp_echo_socket;
+static GSubprocess *servers[2];
+static const char *target_ip = "198.19.0.10";
 
 static const guint8 query[] = {0x12, 0x34, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
@@ -66,6 +68,8 @@ static GSocketConnection *connect_socks(guint8 command, guint8 reply[10]) {
     g_assert_cmpuint(response[0], ==, 5);
     g_assert_cmpuint(response[1], ==, 0);
     guint8 request[] = {5, command, 0, 1, 127, 0, 0, 1, 15353 >> 8, 15353 & 255};
+    g_autoptr(GInetAddress) destination = g_inet_address_new_from_string(target_ip);
+    memcpy(request + 4, g_inet_address_to_bytes(destination), 4);
     if (command == 3)
         memset(request + 4, 0, 6);
     send_exact(out, request, sizeof(request));
@@ -116,6 +120,8 @@ static void protocol_selection(void) {
         g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, G_SOCKET_PROTOCOL_UDP, NULL);
     g_socket_set_timeout(udp, 5);
     guint8 datagram[10 + sizeof(query)] = {0, 0, 0, 1, 127, 0, 0, 1, 15353 >> 8, 15353 & 255};
+    g_autoptr(GInetAddress) destination = g_inet_address_new_from_string(target_ip);
+    memcpy(datagram + 4, g_inet_address_to_bytes(destination), 4);
     memcpy(datagram + 10, query, sizeof(query));
     g_assert_cmpint(g_socket_send_to(udp, address, (char *)datagram, sizeof(datagram), NULL, NULL),
                     ==, sizeof(datagram));
@@ -151,6 +157,15 @@ static void stop(GSubprocess *child) {
     g_object_unref(child);
 }
 
+static void private_dns_direct(void) {
+    /* Disable both remote nodes: a private DNS query must still succeed. */
+    stop(servers[0]);
+    stop(servers[1]);
+    servers[0] = servers[1] = NULL;
+    target_ip = "192.168.1.1";
+    protocol_selection();
+}
+
 int main(int argc, char **argv) {
     g_autofree char *self = g_file_read_link("/proc/self/ns/net", NULL);
     const char *parent = g_getenv("SS_TEST_PARENT_NETNS");
@@ -167,8 +182,9 @@ int main(int argc, char **argv) {
     close(sysctl_fd);
     g_autofree char *dir = g_dir_make_tmp("nmss-backend-test-XXXXXX", NULL);
     g_autoptr(SsProfile) profile = ss_profile_new();
-    GSubprocess *servers[2];
-    char *paths[4];
+    char *paths[5];
+    g_assert_true(ss_command(SS_IP " -4 address add 192.168.1.1/32 dev lo", NULL, NULL));
+    g_assert_true(ss_command(SS_IP " -4 address add 198.19.0.10/32 dev lo", NULL, NULL));
     for (guint i = 0; i < 2; i++) {
         JsonObject *node = json_object_new();
         json_object_set_string_member(node, "server", "127.0.0.1");
@@ -184,7 +200,15 @@ int main(int argc, char **argv) {
         g_assert_true(g_file_set_contents(paths[i], text, -1, NULL));
         servers[i] = spawn_config(server_program, paths[i], FALSE);
     }
-    g_autofree char *backend = ss_backend_json(profile);
+    JsonArray *dns = json_array_new();
+    json_array_add_string_element(dns, "192.168.1.1");
+    json_array_add_string_element(dns, "1.1.1.1");
+    json_object_set_array_member(profile->obj, "dns", dns);
+    paths[4] = g_build_filename(dir, "bypass.acl", NULL);
+    g_autofree char *acl = ss_backend_acl(profile);
+    g_assert_nonnull(acl);
+    g_assert_true(g_file_set_contents(paths[4], acl, -1, NULL));
+    g_autofree char *backend = ss_backend_json(profile, paths[4]);
     paths[2] = g_build_filename(dir, "tun.json", NULL);
     g_assert_true(g_file_set_contents(paths[2], backend, -1, NULL));
     GSubprocess *tun = spawn_config(SS_LOCAL, paths[2], TRUE);
@@ -208,7 +232,8 @@ int main(int argc, char **argv) {
     g_assert_true(g_file_set_contents(paths[3], socks_config, -1, NULL));
     GSubprocess *socks = spawn_config(SS_LOCAL, paths[3], TRUE);
     g_usleep(300000);
-    g_autoptr(GSocketAddress) target = endpoint(15353);
+    g_autoptr(GInetAddress) any = g_inet_address_new_any(G_SOCKET_FAMILY_IPV4);
+    g_autoptr(GSocketAddress) target = g_inet_socket_address_new(any, 15353);
     udp_echo_socket =
         g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM, G_SOCKET_PROTOCOL_UDP, NULL);
     tcp_echo_socket =
@@ -219,11 +244,14 @@ int main(int argc, char **argv) {
     g_socket_set_timeout(udp_echo_socket, 5);
     g_socket_set_timeout(tcp_echo_socket, 5);
     g_test_add_func("/backend-live/separate-tcp-udp-nodes", protocol_selection);
+    g_test_add_func("/backend-live/private-dns-direct", private_dns_direct);
     int result = g_test_run();
     stop(socks);
     stop(tun);
-    stop(servers[0]);
-    stop(servers[1]);
+    if (servers[0])
+        stop(servers[0]);
+    if (servers[1])
+        stop(servers[1]);
     g_object_unref(udp_echo_socket);
     g_object_unref(tcp_echo_socket);
     for (guint i = 0; i < G_N_ELEMENTS(paths); i++) {

@@ -128,20 +128,22 @@ gboolean ss_runtime_start(SsRuntime *r, GCancellable *cancel, GError **error) {
             if (!executable)
                 return FALSE;
             json_object_set_string_member(ss_node(routing, i), "plugin", executable);
-            JsonArray *dns = json_object_get_array_member(r->profile->obj, "dns");
-            for (guint j = 0; j < json_array_get_length(dns); j++) {
-                g_autoptr(GInetAddress) upstream =
-                    g_inet_address_new_from_string(json_array_get_string_element(dns, j));
-                if (g_inet_address_equal(address, upstream)) {
-                    g_set_error_literal(
-                        error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                        _("A plugin server must not also be an upstream DNS server"));
-                    return FALSE;
-                }
-            }
         }
     }
-    g_autofree char *config = ss_backend_json(routing);
+    /* Interface-bound resolver sockets can enter the TUN despite a bypass
+     * route. Give sslocal the same rules as the kernel, with no DNS exceptions. */
+    g_autofree char *acl = ss_backend_acl(routing);
+    g_autofree char *acl_path = g_build_filename(r->directory, "bypass.acl", NULL);
+    if (!write_secret(acl_path, acl, error))
+        return FALSE;
+    /* Contains routing prefixes only. Directory traversal is limited to root
+     * and the backend group by ss_backend_spawn(). */
+    if (chmod(acl_path, 0644) < 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    _("Cannot prepare bypass rules: %s"), g_strerror(errno));
+        return FALSE;
+    }
+    g_autofree char *config = ss_backend_json(routing, acl_path);
     g_autofree char *path = g_build_filename(r->directory, "backend.json", NULL);
     if (!write_secret(path, config, error))
         return FALSE;
@@ -212,7 +214,7 @@ void ss_runtime_free(SsRuntime *r) {
     }
     if (r->tables_owned)
         for (guint family = 4; family <= 6; family += 2)
-            for (guint table = 51820; table <= 51821; table++) {
+            for (guint table = 51820; table <= 51822; table++) {
                 g_autofree char *flush =
                     g_strdup_printf(SS_IP " -%u route flush table %u", family, table);
                 g_autoptr(GError) error = NULL;
@@ -230,6 +232,8 @@ void ss_runtime_free(SsRuntime *r) {
     if (r->directory) {
         g_autofree char *path = g_build_filename(r->directory, "backend.json", NULL);
         unlink(path);
+        g_autofree char *acl = g_build_filename(r->directory, "bypass.acl", NULL);
+        unlink(acl);
     }
     if (r->directory) {
         rmdir(r->directory);

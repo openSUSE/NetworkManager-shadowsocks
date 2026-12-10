@@ -59,7 +59,7 @@ static void cleanup(void) {
     }
     g_clear_pointer(&active_plan, g_ptr_array_unref);
     for (guint family = 4; family <= 6; family += 2) {
-        for (guint table = 51820; table <= 51821; table++) {
+        for (guint table = 51820; table <= 51822; table++) {
             g_autofree char *cmd =
                 g_strdup_printf(SS_IP " -%u route flush table %u", family, table);
             command(cmd);
@@ -118,11 +118,42 @@ static void regional_and_dns(void) {
     apply(p);
     expect_route(4, "1.0.1.2", "tcp", NULL, "uplink");
     expect_route(6, "2400:3200::1", "udp", NULL, "uplink");
-    expect_route(4, "10.1.2.3", "udp", NULL, "nmss-tun");
-    expect_route(4, "10.1.2.3", "tcp", NULL, "nmss-tun");
+    expect_route(4, "10.1.2.3", "udp", NULL, "uplink");
+    expect_route(4, "10.1.2.3", "tcp", NULL, "uplink");
     expect_route(4, "10.1.2.3", "udp", "oif nmss-tun", "nmss-tun");
     expect_route(6, "2606:4700:4700::1111", "tcp", "oif nmss-tun", "nmss-tun");
     expect_route(6, "2606:4700:4700::1111", "udp", "oif nmss-tun", "nmss-tun");
+    cleanup();
+}
+
+static void dns_mode_routing(void) {
+    const char *modes[] = {"global", "lan", "china", NULL};
+    for (guint i = 0; modes[i]; i++) {
+        g_autoptr(SsProfile) p = profile(modes[i]);
+        JsonArray *dns = json_array_new();
+        json_array_add_string_element(dns, "192.168.1.1");
+        json_array_add_string_element(dns, "1.1.1.1");
+        json_array_add_string_element(dns, "fd12::53");
+        json_object_set_array_member(p->obj, "dns", dns);
+        JsonArray *regional = json_object_get_array_member(p->obj, "china");
+        json_array_add_string_element(regional, "1.1.1.0/24");
+        json_array_add_string_element(regional, "2606:4700:4700::/48");
+        apply(p);
+        const char *protocols[] = {"tcp", "udp"};
+        for (guint j = 0; j < G_N_ELEMENTS(protocols); j++) {
+            expect_route(4, "192.168.1.1", protocols[j], NULL, i ? "uplink" : "nmss-tun");
+            expect_route(6, "fd12::53", protocols[j], NULL, i ? "uplink" : "nmss-tun");
+            expect_route(4, "1.1.1.1", protocols[j], NULL, i == 2 ? "uplink" : "nmss-tun");
+            expect_route(4, "192.168.1.1", protocols[j], "oif nmss-tun", "nmss-tun");
+        }
+        cleanup();
+    }
+    g_autoptr(SsProfile) custom = profile("global");
+    json_array_add_string_element(json_object_get_array_member(custom->obj, "bypass"),
+                                  "1.1.1.1/32");
+    apply(custom);
+    expect_route(4, "1.1.1.1", "udp", NULL, "uplink");
+    expect_route(4, "1.1.1.1", "tcp", NULL, "uplink");
     cleanup();
 }
 
@@ -175,6 +206,16 @@ static void conflicts(void) {
     g_assert_nonnull(error);
     g_clear_error(&error);
     command(SS_IP " -4 route flush table 51821");
+    command(SS_IP " -4 route add table 51822 unreachable default");
+    g_assert_false(ss_routes_preflight(&error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    command(SS_IP " -4 route flush table 51822");
+    command(SS_IP " -6 rule add priority 10512 lookup main");
+    g_assert_false(ss_routes_preflight(&error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    command(SS_IP " -6 rule del priority 10512 lookup main");
     g_assert_true(ss_routes_preflight(&error));
     g_assert_no_error(error);
 }
@@ -224,6 +265,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/live/plugin-endpoints", plugin_endpoints);
     g_test_add_func("/live/split-and-lan", split_and_lan);
     g_test_add_func("/live/regional-and-dns", regional_and_dns);
+    g_test_add_func("/live/dns-mode-rules", dns_mode_routing);
     g_test_add_func("/live/single-family-and-loop-prevention", single_family);
     g_test_add_func("/live/conflict-detection", conflicts);
     g_test_add_func("/live/bundled-china-full-table", bundled_regional);
