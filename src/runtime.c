@@ -92,7 +92,27 @@ gboolean ss_runtime_start(SsRuntime *r, GCancellable *cancel, GError **error) {
                             _("The nmss-tun interface is already in use"));
         return FALSE;
     }
-    r->directory = g_strdup("/run/nm-shadowsocks-XXXXXX");
+    /* The root-owned parent must remain traversable by the unprivileged
+     * backend, which receives search permission on its own instance directory. */
+    const char *runtime_dir = "/run/NetworkManager-shadowsocks";
+    int created = mkdir(runtime_dir, 0755);
+    if ((created < 0 && errno != EEXIST) ||
+        (created == 0 && chmod(runtime_dir, 0755) < 0)) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    _("Cannot create runtime directory: %s"), g_strerror(errno));
+        return FALSE;
+    }
+    if (lstat(runtime_dir, &st) < 0) {
+        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
+                    _("Cannot create runtime directory: %s"), g_strerror(errno));
+        return FALSE;
+    }
+    if (!S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                    _("Cannot create runtime directory: %s"), g_strerror(EACCES));
+        return FALSE;
+    }
+    r->directory = g_build_filename(runtime_dir, "instance-XXXXXX", NULL);
     if (!g_mkdtemp_full(r->directory, 0700)) {
         g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
                     _("Cannot create runtime directory: %s"), g_strerror(errno));
