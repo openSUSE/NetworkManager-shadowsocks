@@ -98,6 +98,21 @@ static void secrets(void) {
     g_assert_nonnull(error);
 }
 
+static void persistent_connection(void) {
+    g_autoptr(SsProfile) p = profile();
+    g_autoptr(GError) error = NULL;
+    g_autoptr(NMConnection) conn = ss_connection_new(p, &error);
+    g_assert_no_error(error);
+    g_assert_true(nm_setting_vpn_get_persistent(nm_connection_get_setting_vpn(conn)));
+    /* Saving an older connection enables persistence too. */
+    g_object_set(nm_connection_get_setting_vpn(conn), NM_SETTING_VPN_PERSISTENT, FALSE, NULL);
+    g_assert_true(ss_connection_update(p, conn, &error));
+    g_assert_no_error(error);
+    g_assert_true(nm_setting_vpn_get_persistent(nm_connection_get_setting_vpn(conn)));
+    g_assert_true(nm_connection_verify(conn, &error));
+    g_assert_no_error(error);
+}
+
 static void invalid_node(void) {
     g_autoptr(SsProfile) p = profile();
     json_object_set_boolean_member(ss_node(p, 0), "server_port", TRUE);
@@ -350,6 +365,9 @@ static void published_dns(void) {
             actual = g_inet_address_new_from_bytes(bytes, G_SOCKET_FAMILY_IPV6);
         }
         g_assert_true(g_inet_address_equal(gateway, actual));
+        gboolean can_persist = FALSE;
+        g_assert_true(g_variant_lookup(general, NM_VPN_PLUGIN_CAN_PERSIST, "b", &can_persist));
+        g_assert_true(can_persist);
         gboolean enabled = FALSE;
         g_assert_true(g_variant_lookup(general, "has-ip4", "b", &enabled));
         g_assert_true(enabled);
@@ -437,6 +455,7 @@ static void bad_json(void) {
 
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/profile/persistent-connection", persistent_connection);
     g_test_add_func("/dns/mode-rules", dns_mode_rules);
     g_test_add_func("/dns/networkmanager-config", published_dns);
     g_test_add_func("/profile/plugins", plugins);

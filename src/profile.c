@@ -429,7 +429,8 @@ gboolean ss_connection_update(SsProfile *p, NMConnection *conn, GError **error) 
     if (!ss_profile_validate(p, error))
         return FALSE;
     NMSettingVpn *vpn = NM_SETTING_VPN(nm_setting_vpn_new());
-    g_object_set(vpn, NM_SETTING_VPN_SERVICE_TYPE, SS_SERVICE, NULL);
+    g_object_set(vpn, NM_SETTING_VPN_SERVICE_TYPE, SS_SERVICE, NM_SETTING_VPN_PERSISTENT, TRUE,
+                 NULL);
     g_autofree char *public = ss_profile_json(p, FALSE);
     nm_setting_vpn_add_data_item(vpn, "profile", public);
     for (guint i = 0; i < 2; i++) {

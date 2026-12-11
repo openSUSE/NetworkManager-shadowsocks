@@ -68,6 +68,8 @@ GVariant *ss_general_config(SsProfile *p, GInetAddress *gateway) {
     g_return_val_if_fail(G_IS_INET_ADDRESS(gateway), NULL);
     GVariantBuilder config;
     g_variant_builder_init(&config, G_VARIANT_TYPE_VARDICT);
+    /* The local TUN and backend survive loss of the underlying uplink. */
+    g_variant_builder_add(&config, "{sv}", NM_VPN_PLUGIN_CAN_PERSIST, g_variant_new_boolean(TRUE));
     g_variant_builder_add(&config, "{sv}", NM_VPN_PLUGIN_CONFIG_TUNDEV,
                           g_variant_new_string("nmss-tun"));
     g_variant_builder_add(&config, "{sv}", NM_VPN_PLUGIN_CONFIG_HAS_IP4,
